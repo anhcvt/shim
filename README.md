@@ -77,7 +77,7 @@ Without uv: `pip install aiohttp`, then `CLAUDE_SHIM_KEY=... python claude_shim.
 - **Errors.** A rate limit from Claude comes back as 429, a timeout as 504, any other failure
   as 502.
 - **Ignored.** Sampling parameters such as `temperature`, `max_tokens` and `n` have no effect.
-  Thinking is not returned.
+  Thinking is not returned unless `CLAUDE_SHIM_THINKING=1`.
 
 ## Settings
 
@@ -94,6 +94,7 @@ Set these in the environment or in `.env` (or the file named by `CLAUDE_SHIM_ENV
 | `CLAUDE_SHIM_TIMEOUT` | `1200` | seconds per call |
 | `CLAUDE_SHIM_CHAIN` | `1` | `0` sends the full transcript on every call |
 | `CLAUDE_SHIM_TEXT_JSON` | `1` | `0` always uses `--json-schema` for tool calls (more turns and tokens) |
+| `CLAUDE_SHIM_THINKING` | `0` | `1` returns Claude's thinking summary as `reasoning_content` on the assistant message (a summary, not the raw reasoning; a few extra tokens per call) |
 | `CLAUDE_SHIM_LOG` | `./shim_calls.jsonl` | usage log, one line per call, no prompt content |
 | `CLAUDE_SHIM_MISS_LOG` | `./shim_misses.jsonl` | conversations that could not be chained, no prompt content |
 | `CLAUDE_SHIM_TRANSCRIPTS` | `1` | `0` turns full transcripts off |
