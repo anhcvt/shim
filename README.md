@@ -16,6 +16,10 @@ settings file turned off, from an empty working folder, so Claude acts as a plai
   with one JSON object (`{"content": ..., "tool_calls": [...]}`), which the shim returns as OpenAI
   `tool_calls`. If the reply does not parse, the shim asks again and then falls back to
   `--json-schema` structured output.
+  A text reply can run into a loop that repeats one call hundreds of times, so the shim drops a call
+  identical to the one before it, a third copy of the same call in a turn and calls that lack a
+  required argument, and returns at most
+  `CLAUDE_SHIM_MAX_TOOL_CALLS` calls. The usage log counts them as `dropped_calls`.
 - **Prompt cache.** After a tool-using reply the shim remembers which Claude session holds the
   conversation. When the next request extends the same conversation, it resumes a fork of that
   session and sends only the new messages, so the earlier turns are read from the prompt cache.
@@ -94,6 +98,7 @@ Set these in the environment or in `.env` (or the file named by `CLAUDE_SHIM_ENV
 | `CLAUDE_SHIM_TIMEOUT` | `1200` | seconds per call |
 | `CLAUDE_SHIM_CHAIN` | `1` | `0` sends the full transcript on every call |
 | `CLAUDE_SHIM_TEXT_JSON` | `1` | `0` always uses `--json-schema` for tool calls (more turns and tokens) |
+| `CLAUDE_SHIM_MAX_TOOL_CALLS` | `64` | most tool calls returned for one turn; `0` means no limit |
 | `CLAUDE_SHIM_THINKING` | `0` | `1` returns Claude's thinking summary as `reasoning_content` on the assistant message (a summary, not the raw reasoning; a few extra tokens per call) |
 | `CLAUDE_SHIM_LOG` | `./shim_calls.jsonl` | usage log, one line per call, no prompt content |
 | `CLAUDE_SHIM_MISS_LOG` | `./shim_misses.jsonl` | conversations that could not be chained, no prompt content |

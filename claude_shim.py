@@ -18,6 +18,7 @@ Env:
                            prompt cache hits; 0 sends the full transcript every time
   CLAUDE_SHIM_TEXT_JSON    1 (default) asks for tool calls as one plain-text JSON turn; 0 always uses
                            --json-schema structured output (more turns, more tokens)
+  CLAUDE_SHIM_MAX_TOOL_CALLS  most tool calls returned for one turn (default 64, 0 = no limit); see clean_calls
   CLAUDE_SHIM_THINKING     0 (default) drops Claude's thinking; 1 asks the CLI for thinking summaries and
                            returns them as `reasoning_content` on the assistant message (a summary,
                            not the raw reasoning; it costs a few extra tokens)
@@ -67,6 +68,7 @@ HISTORY: "collections.OrderedDict[str, list[str]]" = collections.OrderedDict()  
 SESSION_COST: "collections.OrderedDict[str, float]" = collections.OrderedDict()
 TEXT_JSON = os.environ.get("CLAUDE_SHIM_TEXT_JSON", "1") != "0"
 THINKING = os.environ.get("CLAUDE_SHIM_THINKING", "0") == "1"
+MAX_CALLS = int(os.environ.get("CLAUDE_SHIM_MAX_TOOL_CALLS", "64"))
 MISS_LOG = pathlib.Path(os.environ.get("CLAUDE_SHIM_MISS_LOG", "shim_misses.jsonl"))
 MAX_SESSIONS = 4000
 SESSION_DIR = pathlib.Path.home() / ".claude" / "projects" / str(WORKDIR).replace("/", "-").replace(".", "-")
@@ -414,6 +416,41 @@ def parse_reply(res: dict) -> dict | None:
   return {"content": content, "tool_calls": calls}
 
 
+def clean_calls(raw: list, tools: list[dict]) -> tuple[list[dict], int]:
+  """The tool calls worth returning for one turn, and how many were dropped.
+
+  Tool calls reach the shim as text, and a text reply can run into a loop: one real call followed by
+  hundreds of repeats of it, or of calls with no arguments. The API's own tool calling does not do
+  that, and every such call costs the client a tool run and a result in its context. Dropped here:
+  calls to tools the client did not offer, a call identical to the one before it, a third or later
+  copy of the same call in the turn (a second copy is kept: running a check again after another
+  action is normal), calls that lack a required argument (the first one is kept when nothing else is
+  left, so the client can answer it with its own error), and calls beyond CLAUDE_SHIM_MAX_TOOL_CALLS."""
+  required = {t["name"]: (t.get("parameters") or {}).get("required") or [] for t in tools}
+  seen, last, good, bad = collections.Counter(), None, [], []
+  for c in raw:
+    if not isinstance(c, dict) or c.get("name") not in required:
+      continue
+    args = c.get("arguments")
+    if isinstance(args, str):
+      try:
+        args = json.loads(args)
+      except json.JSONDecodeError:
+        args = None
+    if not isinstance(args, dict):
+      args = {}
+    key = (c["name"], json.dumps(args, sort_keys=True))
+    if key == last or seen[key] >= 2:
+      continue
+    seen[key] += 1
+    last = key
+    (good if all(k in args for k in required[c["name"]]) else bad).append({"name": c["name"], "arguments": args})
+  kept = good or bad[:1]
+  if MAX_CALLS > 0:
+    kept = kept[:MAX_CALLS]
+  return kept, len(raw) - len(kept)
+
+
 def err_json(status: int, msg: str) -> web.Response:
   return web.json_response({"error": {"message": msg, "type": "shim_error", "code": status}}, status=status)
 
@@ -502,15 +539,14 @@ async def chat(request: web.Request) -> web.StreamResponse:
     log_transcript(t0, body, messages, "", [], None, error=f"{status}: {str(res.get('result'))[:300]}")
     return err_json(429 if status == 429 else 502, str(res.get("result"))[:1000])
 
-  content, calls = res.get("result") or "", []
+  content, calls, dropped = res.get("result") or "", [], 0
   if use_tools:
     if so is None:
       so = res.get("structured_output") or {}
     content = so.get("content", "") or ""
-    names = {t["name"] for t in tools}
+    kept, dropped = clean_calls(so.get("tool_calls") or [], tools)
     calls = [{"id": f"call_{uuid.uuid4().hex[:24]}", "type": "function",
-              "function": {"name": c["name"], "arguments": json.dumps(c.get("arguments", {}))}}
-             for c in so.get("tool_calls", []) if isinstance(c, dict) and c.get("name") in names]
+              "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for c in kept]
   elif schema is not None and res.get("structured_output") is not None:
     content = json.dumps(res["structured_output"])
 
@@ -537,7 +573,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
            "prompt_tokens_details": {"cached_tokens": u.get("cache_read_input_tokens", 0)}}
   with LOG.open("a") as f:
     f.write(json.dumps({"t": t0, "sec": round(time.time() - t0, 1), "model": model, "effort": effort,
-                        "tools": use_tools, "chained": chained, "n_calls": len(calls), "retries": retries, "turns": res.get("num_turns"),
+                        "tools": use_tools, "chained": chained, "n_calls": len(calls), "dropped_calls": dropped, "retries": retries, "turns": res.get("num_turns"),
                         "text_blocks": res.get("text_blocks", 1), **usage,
                         "equiv_usd": round(call_cost, 6)}) + "\n")
 
