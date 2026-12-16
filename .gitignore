@@ -1,0 +1,9 @@
+# Runtime data. Usage logs and transcripts stay out of git: transcripts hold every prompt and reply.
+transcripts
+*.jsonl
+*.log
+shim_parse_fail.txt
+# Local settings and keys
+.env
+*.env
+__pycache__/
