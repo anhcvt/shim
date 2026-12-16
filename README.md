@@ -126,3 +126,7 @@ conversation sends the full transcript once.
   the port on the public internet.
 - **It is not the API.** Tool calls travel as JSON text, there is no token-by-token streaming,
   and sampling parameters are ignored. Results can differ from the same model behind the API.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
