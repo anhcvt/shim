@@ -18,6 +18,9 @@ Env:
                            prompt cache hits; 0 sends the full transcript every time
   CLAUDE_SHIM_TEXT_JSON    1 (default) asks for tool calls as one plain-text JSON turn; 0 always uses
                            --json-schema structured output (more turns, more tokens)
+  CLAUDE_SHIM_THINKING     0 (default) drops Claude's thinking; 1 asks the CLI for thinking summaries and
+                           returns them as `reasoning_content` on the assistant message (a summary,
+                           not the raw reasoning; it costs a few extra tokens)
   CLAUDE_SHIM_LOG          JSONL usage log (no prompt content), default ./shim_calls.jsonl
   CLAUDE_SHIM_MISS_LOG     JSONL log of conversations that could not be chained (no prompt content),
                            default ./shim_misses.jsonl
@@ -63,6 +66,7 @@ HISTORY: "collections.OrderedDict[str, list[str]]" = collections.OrderedDict()  
 # the per-call cost is the difference from the parent session's total.
 SESSION_COST: "collections.OrderedDict[str, float]" = collections.OrderedDict()
 TEXT_JSON = os.environ.get("CLAUDE_SHIM_TEXT_JSON", "1") != "0"
+THINKING = os.environ.get("CLAUDE_SHIM_THINKING", "0") == "1"
 MISS_LOG = pathlib.Path(os.environ.get("CLAUDE_SHIM_MISS_LOG", "shim_misses.jsonl"))
 MAX_SESSIONS = 4000
 SESSION_DIR = pathlib.Path.home() / ".claude" / "projects" / str(WORKDIR).replace("/", "-").replace(".", "-")
@@ -336,6 +340,8 @@ async def run_claude(model: str, effort: str, system: str, prompt: str, schema: 
          "--disable-slash-commands", "--setting-sources", "", "--tools", "",
          "--output-format", "stream-json", "--verbose",
          "--system-prompt-file", sys_file, "--model", model, "--effort", effort]
+  if THINKING:
+    cmd += ["--settings", '{"showThinkingSummaries":true}']
   if resume:
     cmd += ["--resume", resume, "--fork-session"]
   elif not persist:
@@ -363,7 +369,7 @@ async def run_claude(model: str, effort: str, system: str, prompt: str, schema: 
   # stream-json: one event per line. The final "result" event carries only the LAST text block of
   # the reply; Claude can interleave several text blocks with thinking in one turn (e.g. one action
   # per block), so the reply text is rebuilt from every text block since the last user event.
-  res, texts = None, []
+  res, texts, thoughts = None, [], []
   for line in out.decode(errors="replace").splitlines():
     try:
       ev = json.loads(line)
@@ -371,14 +377,18 @@ async def run_claude(model: str, effort: str, system: str, prompt: str, schema: 
       continue
     kind = ev.get("type")
     if kind == "user":
-      texts = []
+      texts, thoughts = [], []
     elif kind == "assistant":
+      thoughts += [c.get("thinking", "") for c in (ev.get("message") or {}).get("content") or []
+                   if isinstance(c, dict) and c.get("type") == "thinking" and c.get("thinking", "").strip()]
       texts += [c.get("text", "") for c in (ev.get("message") or {}).get("content") or []
                 if isinstance(c, dict) and c.get("type") == "text" and c.get("text", "").strip()]
     elif kind == "result":
       res = ev
   if res is None:
     raise web.HTTPBadGateway(text=f"claude -p failed: {err.decode()[-800:]} {out.decode()[-800:]}")
+  if thoughts:
+    res["thinking"] = "\n\n".join(thoughts)
   if len(texts) > 1 and not res.get("is_error"):
     res["result_last"] = res.get("result")
     res["result"] = "\n".join(texts)
@@ -537,6 +547,8 @@ async def chat(request: web.Request) -> web.StreamResponse:
   rid, created, name = f"chatcmpl-{uuid.uuid4().hex[:24]}", int(t0), body.get("model", model)
   if not body.get("stream"):
     msg = {"role": "assistant", "content": content or None}
+    if res.get("thinking"):
+      msg["reasoning_content"] = res["thinking"]
     if calls:
       msg["tool_calls"] = calls
     return web.json_response({"id": rid, "object": "chat.completion", "created": created, "model": name,
@@ -553,7 +565,10 @@ async def chat(request: web.Request) -> web.StreamResponse:
       chunk.update(extra)
     await resp.write(f"data: {json.dumps(chunk)}\n\n".encode())
 
-  await send({"role": "assistant", "content": content or ""})
+  first = {"role": "assistant", "content": content or ""}
+  if res.get("thinking"):
+    first["reasoning_content"] = res["thinking"]
+  await send(first)
   for i, c in enumerate(calls):
     await send({"tool_calls": [{"index": i, **c}]})
   await send({}, finish)
